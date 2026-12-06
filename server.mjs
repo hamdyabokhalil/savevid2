@@ -204,23 +204,82 @@ function engineArgs() {
   return args;
 }
 
-function potArgs() {
+function youtubeModeArgs(mode = "balanced") {
   const args = [];
 
-  /* player clients: tv و web_safari يعملان بشكل أفضل على الـ IPs الخاصة بمراكز البيانات */
-  args.push("--extractor-args", "youtube:player-client=tv_samsung,web_safari,mweb,ios");
+  if (mode === "basic") {
+    args.push("--extractor-args", "youtube:player-client=tv_samsung,web_safari");
+    return args;
+  }
 
-  /* PO Token عبر خدمة bgutil الداخلية */
+  if (mode === "mweb") {
+    args.push("--extractor-args", "youtube:player-client=mweb,tv,web_safari");
+    return args;
+  }
+
+  if (mode === "pot") {
+    args.push("--extractor-args", "youtube:player-client=mweb,tv,web_safari");
+    if (BGUTIL_BASE_URL) {
+      args.push("--extractor-args", `youtubepot-bgutilhttp:base_url=${BGUTIL_BASE_URL}`);
+    }
+    return args;
+  }
+
+  if (mode === "proxy") {
+    args.push("--extractor-args", "youtube:player-client=mweb,tv,web_safari,ios");
+    if (BGUTIL_BASE_URL) {
+      args.push("--extractor-args", `youtubepot-bgutilhttp:base_url=${BGUTIL_BASE_URL}`);
+    }
+    if (YTDLP_PROXY) {
+      args.push("--proxy", YTDLP_PROXY);
+    }
+    return args;
+  }
+
+  args.push("--extractor-args", "youtube:player-client=tv_samsung,web_safari,mweb,ios");
   if (BGUTIL_BASE_URL) {
     args.push("--extractor-args", `youtubepot-bgutilhttp:base_url=${BGUTIL_BASE_URL}`);
   }
-
-  /* البروكسي السكني (اختياري) */
   if (YTDLP_PROXY) {
     args.push("--proxy", YTDLP_PROXY);
   }
-
   return args;
+}
+
+function shouldUseYoutubeFallback(args = []) {
+  const joined = args.join(" ");
+  if (joined.includes("--version")) return false;
+  return /youtube\.com|youtu\.be|\/shorts\//i.test(joined);
+}
+
+function classifyYtdlpError(text) {
+  const lower = String(text || "").toLowerCase();
+
+  if (
+    lower.includes("private video") ||
+    lower.includes("video unavailable") ||
+    lower.includes("members-only") ||
+    lower.includes("premieres in") ||
+    lower.includes("has been removed") ||
+    lower.includes("not available in your country") ||
+    lower.includes("age-restricted")
+  ) {
+    return "permanent";
+  }
+
+  if (
+    lower.includes("__bot_check__") ||
+    lower.includes("sign in to confirm") ||
+    lower.includes("confirm you're not a bot") ||
+    lower.includes("confirm you’re not a bot") ||
+    lower.includes("http error 403") ||
+    lower.includes("http error 429") ||
+    lower.includes("too many requests")
+  ) {
+    return "blocked";
+  }
+
+  return "transient";
 }
 
 /* طرق تشغيل yt-dlp بالترتيب */
