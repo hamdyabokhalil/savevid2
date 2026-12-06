@@ -1,6 +1,4 @@
-/* SaveVid — عرض صورة الفيديو في بطاقة النتيجة
-   - يوتيوب: الصورة تظهر فوراً عند الضغط على «تحميل» (من رقم الفيديو في الرابط).
-   - باقي المنصات: تظهر بعد التحليل، عبر /api/thumb على الخادم. */
+/* SaveVid — عرض صورة الفيديو في بطاقة النتيجة */
 (() => {
   "use strict";
 
@@ -18,7 +16,6 @@
     box.classList.remove("has-img");
   }
 
-  /* يجرّب الروابط بالترتيب، وإذا فشلت كلها يعود المربع لشكله الأصلي */
   function setThumb(sources) {
     const list = sources.filter(Boolean);
     const box = document.getElementById("thumb");
@@ -44,7 +41,6 @@
     img.src = list[0];
   }
 
-  /* عند الضغط على «تحميل»: نمسح صورة الفيديو السابق، ونعرض صورة يوتيوب فوراً */
   document.getElementById("downloadForm")?.addEventListener("submit", () => {
     clearThumb();
     const link = document.getElementById("videoUrl")?.value || "";
@@ -52,7 +48,6 @@
     if (yt) setThumb([yt]);
   });
 
-  /* نلتقط رد /api/resolve ونأخذ منه رابط الصورة الحقيقي */
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (...args) => {
     const res = await nativeFetch(...args);
@@ -62,10 +57,7 @@
         const origin = new URL(reqUrl, location.href).origin;
         const link = new URL(reqUrl, location.href).searchParams.get("url") || "";
         res.clone().json().then((data) => {
-          if (!data || !data.ok) {
-            if (!ytThumb(link)) clearThumb();
-            return;
-          }
+          if (!data || !data.ok) { if (!ytThumb(link)) clearThumb(); return; }
           const thumb = data.thumbnail;
           setThumb([
             thumb ? `${origin}/api/thumb?u=${encodeURIComponent(thumb)}` : null,
@@ -74,7 +66,7 @@
           ]);
         }).catch(() => {});
       }
-    } catch { /* لا نعطّل الطلب الأصلي أبداً */ }
+    } catch { /* لا نعطّل الطلب الأصلي */ }
     return res;
   };
 })();
