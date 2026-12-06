@@ -208,7 +208,7 @@ function potArgs() {
   const args = [];
 
   /* player clients: tv و web_safari يعملان بشكل أفضل على الـ IPs الخاصة بمراكز البيانات */
-  args.push("--extractor-args", "youtube:player-client=tv,web_safari,mweb");
+  args.push("--extractor-args", "youtube:player-client=tv_samsung,web_safari,mweb,ios");
 
   /* PO Token عبر خدمة bgutil الداخلية */
   if (BGUTIL_BASE_URL) {
