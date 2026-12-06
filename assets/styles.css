@@ -1538,14 +1538,3 @@ a.plat-more:hover { background: var(--brand); color: #fff; border-color: var(--b
   .unique { padding-top: 48px; }
 }
 
-/* صورة الفيديو داخل بطاقة النتيجة */
-.thumb { position: relative; overflow: hidden; }
-.thumb .thumb-img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.thumb.has-img .thumb-grad { display: none; }
-.thumb.has-img .thumb-play { background: rgba(0, 0, 0, .45); color: #fff; }
