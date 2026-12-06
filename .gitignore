@@ -1,0 +1,4 @@
+cookies.txt
+*.cookies.txt
+.env
+.tmp/
