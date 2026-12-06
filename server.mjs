@@ -12,7 +12,7 @@
 
    يتطلب yt-dlp لتفعيل التحميل الحقيقي:
      winget install yt-dlp
-     أو: pip install -U yt-dlp
+     أو: pip install -U yt-dlp bgutil-ytdlp-pot-provider
    ══════════════════════════════════════════════════════════ */
 
 import http from "node:http";
@@ -25,11 +25,34 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-/* ─── مجلد العمل المؤقت ───
-   نسخة yt-dlp المحمولة (one-file) تفكّ ضغط نفسها داخل TEMP قبل التشغيل. إذا كان
-   المسار طويلاً جداً (مجلد داخل OneDrive مثلاً) أو غير قابل للكتابة يفشل المحرّك
-   ويظهر الموقع كأنه «وضع معاينة». لذلك نختار أول مسار قصير قابل للكتابة:
-   Temp النظام، ثم LocalAppData، ثم مجلد التطبيق نفسه. */
+/* ─── إعدادات مكافحة Bot (PO Token + Proxy + Cookies) ───
+   كلها تُقرأ من متغيرات البيئة حتى لا تُخزَّن في الكود أو GitHub.
+   اضبطها في Railway ← Variables:
+     BGUTIL_BASE_URL  : عنوان خدمة bgutil الداخلية (مثال: http://bgutil.railway.internal:4416)
+     YTDLP_PROXY      : رابط البروكسي السكني (اختياري)
+     YOUTUBE_COOKIES  : محتوى ملف cookies.txt (اختياري)
+     YOUTUBE_COOKIES_B64: نفسه لكن بترميز Base64 (اختياري)
+*/
+const BGUTIL_BASE_URL = (process.env.BGUTIL_BASE_URL || "").trim();
+const YTDLP_PROXY     = (process.env.YTDLP_PROXY     || "").trim();
+
+/* رسائل خطأ البوت — تُكشَف في stderr ثم تُحوَّل لرسالة عربية للمستخدم */
+const BOT_MARKERS = [
+  "sign in to confirm you're not a bot",
+  "sign in to confirm you\u2019re not a bot",
+  "confirm you're not a bot",
+  "this helps protect our community",
+];
+
+function isBotError(text) {
+  const lower = String(text || "").toLowerCase();
+  return BOT_MARKERS.some((m) => lower.includes(m));
+}
+
+const BOT_USER_MESSAGE =
+  "تعذّر تحميل هذا الفيديو من يوتيوب حالياً. جرّب مرة أخرى بعد قليل.";
+
+/* ─── مجلد العمل المؤقت ─── */
 const APP_TMP = path.join(__dirname, ".tmp");
 
 function isWritableDir(dir) {
@@ -46,7 +69,6 @@ function isWritableDir(dir) {
 
 function chooseWorkTmp() {
   const candidates = [];
-  // مسار يحدده المشغّل صراحةً (مفيد على الاستضافات أو عند تعارض الصلاحيات)
   if (process.env.SAVEVID_TMP) candidates.push(path.resolve(process.env.SAVEVID_TMP));
   try {
     const sys = os.tmpdir();
@@ -62,44 +84,42 @@ function chooseWorkTmp() {
 }
 
 const CHOSEN_TMP = chooseWorkTmp();
-const WORK_DIR = CHOSEN_TMP || APP_TMP;
+const WORK_DIR   = CHOSEN_TMP || APP_TMP;
 const WORK_DIR_OK = CHOSEN_TMP !== null;
 
-/* نجعل كل العمليات الابنة (yt-dlp و FFmpeg) تستخدم نفس المجلد القصير */
-process.env.TEMP = WORK_DIR;
-process.env.TMP = WORK_DIR;
+process.env.TEMP   = WORK_DIR;
+process.env.TMP    = WORK_DIR;
 process.env.TMPDIR = WORK_DIR;
+
 const PORT = Number(process.env.PORT || 4180);
-const HOST = process.env.HOST || "0.0.0.0";   // 0.0.0.0 مطلوب داخل الاستضافات (Docker/Railway)
+const HOST = process.env.HOST || "0.0.0.0";
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".mjs": "text/javascript; charset=utf-8",
+  ".css":  "text/css; charset=utf-8",
+  ".js":   "text/javascript; charset=utf-8",
+  ".mjs":  "text/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
+  ".svg":  "image/svg+xml",
+  ".png":  "image/png",
+  ".jpg":  "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
-  ".ico": "image/x-icon",
-  ".woff2": "font/woff2",
-  ".txt": "text/plain; charset=utf-8",
+  ".ico":  "image/x-icon",
+  ".woff2":"font/woff2",
+  ".txt":  "text/plain; charset=utf-8",
 };
 
 /* ─── اكتشاف yt-dlp ─── */
-let ytdlpBin = null;      // { cmd, pre: [] }
-let ytdlpVersion = null;
-let ytdlpChecked = false;
+let ytdlpBin      = null;
+let ytdlpVersion  = null;
+let ytdlpChecked  = false;
 let ytdlpCheckedAt = 0;
-let ytdlpError = null;
-let ffmpegOk = false;
-let ffmpegPath = null;
+let ytdlpError    = null;
+let ffmpegOk      = false;
+let ffmpegPath    = null;
 
-/* يبحث عن نسخة FFmpeg محلية مرفقة (مفيدة على ويندوز بدون تثبيت نظامي) */
 function findLocalFfmpeg() {
-  // ١) ملف تنفيذي مرفق مباشرة داخل tools
   const direct = path.join(__dirname, "tools", "ffmpeg.exe");
   if (existsSync(direct)) return direct;
 
@@ -128,41 +148,38 @@ function findLocalFfmpeg() {
   return null;
 }
 
-/* بيئة تشغيل الأبناء: مسار مؤقت قصير + مجلد FFmpeg وNode ضمن PATH
-   حتى يجدها yt-dlp ويستطيع تشغيل Node لتحديات يوتيوب */
 function childEnv() {
   const env = { ...process.env, TEMP: WORK_DIR, TMP: WORK_DIR, TMPDIR: WORK_DIR };
   const extra = [];
   if (ffmpegPath) extra.push(path.dirname(ffmpegPath));
-  try {
-    extra.push(path.dirname(process.execPath));
-  } catch { /* ignore */ }
+  try { extra.push(path.dirname(process.execPath)); } catch { /* ignore */ }
 
   const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") || "PATH";
   env[key] = [...new Set([...extra, env[key] || ""])].filter(Boolean).join(path.delimiter);
   return env;
 }
 
-/* الكوكيز اختيارية. يدعم الخادم:
-   1) YOUTUBE_COOKIES_B64: محتوى cookies.txt بصيغة Netscape بترميز Base64.
-   2) YOUTUBE_COOKIES: محتوى cookies.txt نصاً (يدعم \n الحرفية).
+/* ─── الكوكيز ───
+   يدعم الخادم:
+   1) YOUTUBE_COOKIES_B64 : محتوى cookies.txt بصيغة Netscape مشفّراً بـ Base64.
+   2) YOUTUBE_COOKIES     : محتوى cookies.txt نصاً (يدعم \n الحرفية).
    3) ملف cookies.txt بجوار server.mjs.
-   تُحفظ نسخة متغير البيئة في مجلد العمل المؤقت، ولا نعرض محتواها في السجلات/API. */
-const COOKIE_ENV_B64 = process.env.YOUTUBE_COOKIES_B64 || "";
-const COOKIE_ENV_RAW = process.env.YOUTUBE_COOKIES || "";
+*/
+const COOKIE_ENV_B64   = process.env.YOUTUBE_COOKIES_B64 || "";
+const COOKIE_ENV_RAW   = process.env.YOUTUBE_COOKIES     || "";
 const COOKIE_ENV_VALUE = COOKIE_ENV_B64 || COOKIE_ENV_RAW;
-let cookieConfigError = null;
-let cookieSource = "none";
-let COOKIES_FILE = path.join(__dirname, "cookies.txt");
+let cookieConfigError  = null;
+let cookieSource       = "none";
+let COOKIES_FILE       = path.join(__dirname, "cookies.txt");
 
 if (COOKIE_ENV_VALUE) {
   try {
     const decoded = COOKIE_ENV_B64
-      ? Buffer.from(COOKIE_ENV_B64.replace(/\\s/g, ""), "base64").toString("utf8")
+      ? Buffer.from(COOKIE_ENV_B64.replace(/\s/g, ""), "base64").toString("utf8")
       : COOKIE_ENV_RAW.replace(/\\r?\\n/g, "\n");
-    const normalized = decoded.replace(/^\\uFEFF/, "").replace(/\\r\\n/g, "\n").trim() + "\n";
-    const hasNetscapeRows = normalized.split("\n").some((line) =>
-      line && !line.startsWith("#") && line.split("\\t").length >= 7
+    const normalized = decoded.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").trim() + "\n";
+    const hasNetscapeRows = normalized.split("\n").some(
+      (line) => line && !line.startsWith("#") && line.split("\t").length >= 7
     );
     if (!hasNetscapeRows) throw new Error("ملف الكوكيز فارغ أو ليس بتنسيق Netscape (cookies.txt)");
     COOKIES_FILE = path.join(WORK_DIR, "savevid-cookies.txt");
@@ -175,6 +192,11 @@ if (COOKIE_ENV_VALUE) {
   cookieSource = "file";
 }
 
+/* ─── وسائط المحرّك الموحّدة ───
+   engineArgs()  : ffmpeg + cookies (كما كان)
+   potArgs()     : PO Token + proxy (جديد)
+   يجب دمجهما معاً في كل استدعاء لـ yt-dlp.
+*/
 function engineArgs() {
   const args = [];
   if (ffmpegPath) args.push("--ffmpeg-location", path.dirname(ffmpegPath));
@@ -182,24 +204,43 @@ function engineArgs() {
   return args;
 }
 
-/* طرق تشغيل yt-dlp بالترتيب: النسخة المرفقة، ثم المثبّتة كأمر، ثم كوحدة بايثون */
+function potArgs() {
+  const args = [];
+
+  /* player clients: tv و web_safari يعملان بشكل أفضل على الـ IPs الخاصة بمراكز البيانات */
+  args.push("--extractor-args", "youtube:player-client=tv,web_safari,mweb");
+
+  /* PO Token عبر خدمة bgutil الداخلية */
+  if (BGUTIL_BASE_URL) {
+    args.push("--extractor-args", `youtubepot-bgutilhttp:base_url=${BGUTIL_BASE_URL}`);
+  }
+
+  /* البروكسي السكني (اختياري) */
+  if (YTDLP_PROXY) {
+    args.push("--proxy", YTDLP_PROXY);
+  }
+
+  return args;
+}
+
+/* طرق تشغيل yt-dlp بالترتيب */
 const CANDIDATES = [
   { cmd: path.join(__dirname, "tools", "yt-dlp.exe"), pre: [] },
-  { cmd: "yt-dlp", pre: [] },
-  { cmd: "yt-dlp.exe", pre: [] },
-  { cmd: "py", pre: ["-m", "yt_dlp"] },
-  { cmd: "python", pre: ["-m", "yt_dlp"] },
-  { cmd: "python3", pre: ["-m", "yt_dlp"] },
+  { cmd: "yt-dlp",    pre: [] },
+  { cmd: "yt-dlp.exe",pre: [] },
+  { cmd: "py",        pre: ["-m", "yt_dlp"] },
+  { cmd: "python",    pre: ["-m", "yt_dlp"] },
+  { cmd: "python3",   pre: ["-m", "yt_dlp"] },
 ];
 
 function runYtdlp(args, { timeout = 90000, bin = null } = {}) {
   const target = bin || ytdlpBin || { cmd: "yt-dlp", pre: [] };
   return new Promise((resolve, reject) => {
-    const child = spawn(target.cmd, [...target.pre, ...engineArgs(), ...args], {
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: childEnv(),
-    });
+    const child = spawn(
+      target.cmd,
+      [...target.pre, ...engineArgs(), ...potArgs(), ...args],
+      { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: childEnv() }
+    );
 
     let out = "";
     let err = "";
@@ -214,13 +255,17 @@ function runYtdlp(args, { timeout = 90000, bin = null } = {}) {
     child.on("close", (code) => {
       clearTimeout(timer);
       if (code === 0) resolve(out);
-      else reject(new Error(err.trim().split("\n").pop() || `yt-dlp خرج بالرمز ${code}`));
+      else {
+        const lastLine = err.trim().split("\n").pop() || `yt-dlp خرج بالرمز ${code}`;
+        /* تحويل رسالة البوت قبل رفع الخطأ */
+        if (isBotError(err)) reject(new Error("__BOT_CHECK__"));
+        else reject(new Error(lastLine));
+      }
     });
   });
 }
 
 async function detectFfmpeg() {
-  // ١) نسخة محلية مرفقة مع المشروع
   const local = findLocalFfmpeg();
   if (local) {
     ffmpegPath = local;
@@ -229,7 +274,6 @@ async function detectFfmpeg() {
     return true;
   }
 
-  // ٢) نسخة نظامية في PATH
   try {
     return await new Promise((resolve) => {
       const child = spawn("ffmpeg", ["-version"], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -246,17 +290,16 @@ async function detectFfmpeg() {
 
 async function detectYtdlp(force = false) {
   if (ytdlpBin && !force) return ytdlpBin;
-  // إعادة المحاولة تلقائياً بعد 15 ثانية إذا فشل الكشف سابقاً
   if (!force && ytdlpChecked && Date.now() - ytdlpCheckedAt < 15000) return null;
 
-  ytdlpChecked = true;
+  ytdlpChecked   = true;
   ytdlpCheckedAt = Date.now();
-  ytdlpError = null;
+  ytdlpError     = null;
 
   for (const candidate of CANDIDATES) {
     try {
       const v = await runYtdlp(["--version"], { timeout: 30000, bin: candidate });
-      ytdlpBin = candidate;
+      ytdlpBin     = candidate;
       ytdlpVersion = v.trim();
       console.log(`✔ yt-dlp متوفّر (${ytdlpVersion}) عبر: ${candidate.cmd} ${candidate.pre.join(" ")}`);
       return candidate;
@@ -280,10 +323,6 @@ const json = (res, code, body) => {
   res.end(data);
 };
 
-/* ─── التحويلات الدائمة (القسم 5 من ملف الإصلاحات) ───
-   ١) أي نطاق آخر (www أو نطاق Railway) ← النطاق الأساسي
-   ٢) /index.html ← /
-   ٣) /youtube ← /youtube/ (شرطة أخيرة) */
 const SITE_URL = (process.env.SITE_URL || "https://savevid.app").replace(/\/+$/, "");
 const CANONICAL_HOST = (() => {
   try { return new URL(SITE_URL).host; } catch { return "savevid.app"; }
@@ -293,7 +332,6 @@ function canonicalRedirect(req, res, url) {
   const host = (req.headers.host || "").toLowerCase().split(":")[0];
   const { pathname, search } = url;
 
-  // ١) توحيد النطاق (يُفعّل في الإنتاج أو عند ضبط SITE_URL صراحةً)
   const enforce = process.env.NODE_ENV === "production" || Boolean(process.env.SITE_URL);
   if (enforce && host && host !== CANONICAL_HOST) {
     res.writeHead(301, { Location: `${SITE_URL}${pathname}${search}` });
@@ -301,7 +339,6 @@ function canonicalRedirect(req, res, url) {
     return true;
   }
 
-  // ٢) حذف index.html من أي رابط
   if (/\/index\.html$/i.test(pathname)) {
     const clean = pathname.slice(0, -"index.html".length);
     res.writeHead(301, { Location: `${clean}${search}` });
@@ -309,14 +346,8 @@ function canonicalRedirect(req, res, url) {
     return true;
   }
 
-  // ٣) إضافة الشرطة الأخيرة للمسارات التي بلا امتداد — فقط إذا كان المجلد موجوداً
   const last = pathname.split("/").pop();
-  if (
-    !pathname.endsWith("/") &&
-    !pathname.startsWith("/api") &&
-    last &&
-    !last.includes(".")
-  ) {
+  if (!pathname.endsWith("/") && !pathname.startsWith("/api") && last && !last.includes(".")) {
     const candidate = path.join(__dirname, pathname.replace(/^\/+/, ""), "index.html");
     if (candidate.startsWith(__dirname) && existsSync(candidate)) {
       res.writeHead(301, { Location: `${pathname}/${search}` });
@@ -328,13 +359,11 @@ function canonicalRedirect(req, res, url) {
   return false;
 }
 
-/* ─── تقديم الملفات الثابتة (يدعم المسارات النظيفة /youtube/ ← /youtube/index.html) ─── */
 const serveStatic = async (req, res, pathname) => {
   let rel = pathname === "/" ? "index.html" : decodeURIComponent(pathname).replace(/^\/+/, "");
   if (rel.endsWith("/")) rel += "index.html";
   const file = path.join(__dirname, rel);
 
-  // منع الخروج من مجلد الموقع
   if (!file.startsWith(__dirname)) return json(res, 403, { ok: false, error: "ممنوع" });
 
   try {
@@ -354,9 +383,8 @@ const serveStatic = async (req, res, pathname) => {
   }
 };
 
-/* صفحة 404 الحقيقية بحالة 404 */
 async function serve404(res, pathname) {
-  const rel = pathname.startsWith("/en/") ? "en/404.html" : "404.html";
+  const rel  = pathname.startsWith("/en/") ? "en/404.html" : "404.html";
   const file = path.join(__dirname, rel);
   try {
     const body = await readFile(file);
@@ -372,47 +400,33 @@ async function serve404(res, pathname) {
   }
 }
 
-/* ─── أسماء الجودات المتعارف عليها ─── */
+/* ─── أسماء الجودات ─── */
 const STD_HEIGHTS = [144, 240, 360, 480, 720, 1080, 1440, 2160, 4320];
 
 const QUALITY_LABELS = {
-  144: "144p",
-  240: "240p",
-  360: "360p",
-  480: "480p",
-  720: "720p HD",
-  1080: "1080p Full HD",
-  1440: "2K",
-  2160: "4K",
-  4320: "8K",
+  144: "144p", 240: "240p", 360: "360p", 480: "480p",
+  720: "720p HD", 1080: "1080p Full HD", 1440: "2K", 2160: "4K", 4320: "8K",
 };
 
-/* يقرّب أي ارتفاع غير قياسي إلى أقرب جودة معروفة (مثال: 1079 ← 1080، 2158 ← 2160) */
 function standardHeight(height) {
   let best = STD_HEIGHTS[0];
   let bestDiff = Infinity;
   for (const std of STD_HEIGHTS) {
     const diff = Math.abs(std - height);
-    if (diff < bestDiff || (diff === bestDiff && std < best)) {
-      bestDiff = diff;
-      best = std;
-    }
+    if (diff < bestDiff || (diff === bestDiff && std < best)) { bestDiff = diff; best = std; }
   }
   return best;
 }
 
-function qualityLabel(height) {
-  return QUALITY_LABELS[height] || `${height}p`;
-}
+function qualityLabel(height) { return QUALITY_LABELS[height] || `${height}p`; }
 
-/* تقدير حجم الملف عندما لا يرسله المصدر (bitrate × المدة) */
 function estimateBytes(format, duration) {
   const tbr = Number(format.tbr || format.vbr || 0);
   if (!tbr || !duration) return 0;
   return Math.round((tbr * 1000 * duration) / 8);
 }
 
-/* ─── مهام التحميل (تقدّم حقيقي) ─── */
+/* ─── مهام التحميل ─── */
 const jobs = new Map();
 let activeJobs = 0;
 
@@ -429,42 +443,28 @@ function cleanupJobs() {
 
 function publicJob(job) {
   return {
-    id: job.id,
-    status: job.status,
+    id: job.id, status: job.status,
     progress: Math.round(job.progress),
-    phase: job.phase,
-    size: job.size,
+    phase: job.phase, size: job.size,
     error: job.error,
   };
 }
 
-/* ─── قراءة صيغة الطلب ───
-   الواجهة قد ترسل: v720 · video-720 · 720 · 1080p · mp3 · audio-mp3-320 · m4a
-   نستخرج منها: هل الصوت مطلوب؟ وأي ارتفاع (height)؟ */
 const VALID_HEIGHTS = new Set([144, 240, 360, 480, 720, 1080, 1440, 2160, 4320]);
 
 function parseFormat(raw) {
-  const value = String(raw || "").trim().toLowerCase();
+  const value  = String(raw || "").trim().toLowerCase();
   const isAudio = /audio|mp3|m4a|m4b|opus|aac/.test(value);
-
   const numbers = (value.match(/\d+/g) || []).map(Number);
 
-  // الأولوية للجودات المعروفة (720، 1080…) حتى لو سبقها رقم آخر
   let height = numbers.find((n) => VALID_HEIGHTS.has(n)) || null;
-
-  // وإلا: أقرب جودة معروفة لأي رقم في النطاق المعقول
   if (height === null) {
     const plausible = numbers.find((n) => n >= 144 && n <= 4320);
     if (plausible) height = standardHeight(plausible);
   }
-
-  // نأخذ آخر رقم معروف إن تكرّر (مثال: video-1080)
-  for (const n of numbers) {
-    if (VALID_HEIGHTS.has(n)) height = n;
-  }
+  for (const n of numbers) { if (VALID_HEIGHTS.has(n)) height = n; }
 
   const bitrate = numbers.find((n) => n === 128 || n === 192 || n === 320) || null;
-
   return { isAudio, height, bitrate };
 }
 
@@ -472,11 +472,6 @@ function buildSelector({ isAudio, height }) {
   if (isAudio) return "bestaudio/best";
 
   const h = height ? `[height<=${height}]` : "";
-
-  /* حتى 1080p نُفضّل H.264 (avc1) دائماً: يوتيوب يقدّم AV1/VP9 داخل حاوية
-     mp4 أيضاً، وهذه الصيغ لا تُفتح في معرض صور الآيفون ولا على الأجهزة القديمة.
-     أما 1440p و4K فغالباً لا تتوفر بـ H.264 أصلاً، فنقبل ما هو متاح
-     حتى لا تختفي الجودات العالية من الموقع. */
   const preferAvc = height == null || height <= 1080;
 
   const chain = preferAvc
@@ -501,16 +496,11 @@ function buildSelector({ isAudio, height }) {
   return chain.join("/");
 }
 
-/* ─── الحدود المعلنة في الصفحات (القسم 7 من ملف الإصلاحات) ───
-   الحد الأقصى للمدة 3 ساعات، وللحجم 2 غيغابايت. نطبّقها هنا حتى
-   يتطابق الوعد على الموقع مع ما ينفّذه الخادم فعلاً. */
-const MAX_DURATION_SEC = 3 * 60 * 60;                 // 3 ساعات
-const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;        // 2 GB
+const MAX_DURATION_SEC   = 3 * 60 * 60;
+const MAX_FILE_BYTES     = 2 * 1024 * 1024 * 1024;
 const MAX_DURATION_LABEL = "3 ساعات";
-const MAX_SIZE_LABEL = "2 غيغابايت";
+const MAX_SIZE_LABEL     = "2 غيغابايت";
 
-/* ─── قائمة حظر بلاغات DMCA (القسم 8) ───
-   ملف blocklist.txt: سطر لكل معرّف بصيغة  extractor:id  */
 const BLOCKLIST_FILE = path.join(__dirname, "blocklist.txt");
 let blockedIds = new Set();
 
@@ -524,16 +514,14 @@ function loadBlocklist() {
         .filter((l) => l && !l.startsWith("#"))
         .map((l) => l.toLowerCase())
     );
-  } catch {
-    blockedIds = new Set();
-  }
+  } catch { blockedIds = new Set(); }
 }
 loadBlocklist();
 
 function isBlocked(info) {
   if (!blockedIds.size || !info) return false;
   const extractor = String(info.extractor_key || info.extractor || "").toLowerCase();
-  const id = String(info.id || "").toLowerCase();
+  const id        = String(info.id || "").toLowerCase();
   if (!extractor || !id) return false;
   return blockedIds.has(`${extractor}:${id}`) || blockedIds.has(id);
 }
@@ -541,66 +529,44 @@ function isBlocked(info) {
 const BLOCKED_MESSAGE =
   "هذا المحتوى محظور من الأداة بعد بلاغ حقوق نشر (DMCA). راجع صفحة حقوق النشر.";
 
-/* يتحقق أن الفيديو داخل الحدود المعلنة ويعيد رسالة واضحة عند التجاوز */
 function checkLimits(info) {
   const duration = Number(info?.duration || 0);
-  if (duration && duration > MAX_DURATION_SEC) {
-    return {
-      code: "too-long",
-      error: `مدة الفيديو تتجاوز الحد الأقصى (${MAX_DURATION_LABEL}).`,
-    };
-  }
+  if (duration && duration > MAX_DURATION_SEC)
+    return { code: "too-long", error: `مدة الفيديو تتجاوز الحد الأقصى (${MAX_DURATION_LABEL}).` };
+
   const size = Number(info?.filesize || info?.filesize_approx || 0);
-  if (size && size > MAX_FILE_BYTES) {
-    return {
-      code: "too-large",
-      error: `حجم الملف يتجاوز الحد الأقصى (${MAX_SIZE_LABEL}).`,
-    };
-  }
+  if (size && size > MAX_FILE_BYTES)
+    return { code: "too-large", error: `حجم الملف يتجاوز الحد الأقصى (${MAX_SIZE_LABEL}).` };
+
   return null;
 }
 
 function startJob(target, format) {
-  const parsed = parseFormat(format);
-  const isAudio = parsed.isAudio;
-  const height = parsed.height;
+  const { isAudio, height } = parseFormat(format);
 
-  const id = Math.random().toString(36).slice(2, 10);
+  const id  = Math.random().toString(36).slice(2, 10);
   const job = {
-    id,
-    status: "running",
-    progress: 0,
-    phase: "download",
-    file: null,
-    size: 0,
-    error: null,
-    createdAt: Date.now(),
-    child: null,
+    id, status: "running", progress: 0, phase: "download",
+    file: null, size: 0, error: null, createdAt: Date.now(), child: null,
   };
   jobs.set(id, job);
   cleanupJobs();
 
-  const selector = isAudio
-    ? "bestaudio/best"
-    : buildSelector({ isAudio, height });
+  const selector = isAudio ? "bestaudio/best" : buildSelector({ isAudio, height });
 
   mkdirSync(WORK_DIR, { recursive: true });
   const base = path.join(WORK_DIR, `job-${id}-${Date.now()}`);
 
   const args = [
-    "-f", selector,
-    "--no-playlist",
-    "--newline",
-    "--no-part",
+    "-f", selector, "--no-playlist", "--newline", "--no-part",
     "-o", `${base}.%(ext)s`,
-    // الحدود المعلنة على الموقع (3 ساعات / 2 غيغابايت)
     "--max-filesize", String(MAX_FILE_BYTES),
     "--match-filter", `duration <= ${MAX_DURATION_SEC}`,
   ];
   if (isAudio) args.push("-x", "--audio-format", "mp3", "--audio-quality", "0");
   else args.push("--merge-output-format", "mp4", "--postprocessor-args", "Merger:-movflags +faststart");
   args.push(target);
-  args.unshift(...engineArgs());
+  args.unshift(...engineArgs(), ...potArgs());
 
   const child = spawn(ytdlpBin.cmd, [...ytdlpBin.pre, ...args], {
     windowsHide: true,
@@ -615,7 +581,6 @@ function startJob(target, format) {
     const matches = [...text.matchAll(/\[download\]\s+(\d+(?:\.\d+)?)%/g)];
     if (matches.length) {
       const pct = Number(matches[matches.length - 1][1]);
-      // نترك 5% لمرحلة الدمج/التحويل
       job.progress = Math.max(job.progress, Math.min(95, pct * 0.95));
       if (job.phase === "download" && pct > 99) job.phase = "processing";
     }
@@ -625,14 +590,11 @@ function startJob(target, format) {
   child.stdout.on("data", onData);
 
   let stderr = "";
-  child.stderr.on("data", (d) => {
-    stderr += d.toString();
-    onData(d);
-  });
+  child.stderr.on("data", (d) => { stderr += d.toString(); onData(d); });
 
   child.on("error", (e) => {
     job.status = "error";
-    job.error = e.message;
+    job.error  = e.message;
     activeJobs = Math.max(0, activeJobs - 1);
   });
 
@@ -641,31 +603,31 @@ function startJob(target, format) {
     if (job.status === "error") return;
 
     if (code !== 0) {
+      const lastLine = stderr.trim().split("\n").filter(Boolean).pop() || `فشل التحميل (${code})`;
       job.status = "error";
-      job.error = stderr.trim().split("\n").filter(Boolean).pop() || `فشل التحميل (${code})`;
+      job.error  = isBotError(stderr) ? BOT_USER_MESSAGE : lastLine;
       return;
     }
 
     try {
-      const dir = path.dirname(base);
-      const name = path.basename(base);
+      const dir   = path.dirname(base);
+      const name  = path.basename(base);
       const files = (await readdir(dir)).filter((f) => f.startsWith(name));
       if (!files.length) throw new Error("لم يُنتج المحرّك أي ملف");
 
-      let chosen = null;
-      let chosenSize = -1;
+      let chosen = null, chosenSize = -1;
       for (const f of files) {
         const s = await stat(path.join(dir, f));
         if (s.size > chosenSize) { chosen = path.join(dir, f); chosenSize = s.size; }
       }
 
-      job.file = chosen;
-      job.size = chosenSize;
+      job.file     = chosen;
+      job.size     = chosenSize;
       job.progress = 100;
-      job.status = "ready";
+      job.status   = "ready";
     } catch (e) {
       job.status = "error";
-      job.error = e.message;
+      job.error  = e.message;
     }
   });
 
@@ -689,28 +651,17 @@ async function handleResolve(req, res, url) {
   }
 
   try {
-    const raw = await runYtdlp([
-      "-J", "--no-playlist", "--no-warnings", "--skip-download", target,
-    ]);
+    const raw  = await runYtdlp(["-J", "--no-playlist", "--no-warnings", "--skip-download", target]);
     const info = JSON.parse(raw);
 
-    // بلاغات DMCA: نمنع المحتوى المحظور قبل أي معالجة
-    if (isBlocked(info)) {
+    if (isBlocked(info))
       return json(res, 451, { ok: false, code: "blocked", error: BLOCKED_MESSAGE });
-    }
 
-    // الحدود المعلنة على الصفحات (3 ساعات / 2 غيغابايت)
     const over = checkLimits(info);
-    if (over) {
-      return json(res, 413, { ok: false, code: over.code, error: over.error });
-    }
+    if (over) return json(res, 413, { ok: false, code: over.code, error: over.error });
 
     const formats = [];
 
-    /* كل الجودات المتاحة (فيديو).
-       بعض المنصات (فيسبوك مثلاً) تُرجع صيغاً بلا height أو vcodec،
-       ووضع شرط height كان يُسقط كل جودات الفيديو ويُبقي MP3 وحده.
-       لذلك نصنّف الصيغة كفيديو إذا لم تكن صوتاً صريحاً. */
     const isAudioOnly = (f) =>
       (f.vcodec === "none" && f.acodec && f.acodec !== "none") ||
       (f.audio_ext && f.audio_ext !== "none" && (!f.video_ext || f.video_ext === "none"));
@@ -721,7 +672,6 @@ async function handleResolve(req, res, url) {
       return true;
     });
 
-    // نستنتج الارتفاع عندما لا تذكره المنصة (من resolution أو من format_id)
     const inferHeight = (f) => {
       if (f.height) return f.height;
       const fromRes = /^(\d+)x(\d+)$/.exec(f.resolution || "");
@@ -730,7 +680,6 @@ async function handleResolve(req, res, url) {
         const m = /(\d{3,4})p/.exec(f.format_note);
         if (m) return Number(m[1]);
       }
-      // صيغ فيسبوك: sd / hd
       const id = String(f.format_id || "").toLowerCase();
       if (id === "hd" || /hd/.test(id)) return 720;
       if (id === "sd" || /sd/.test(id)) return 480;
@@ -739,9 +688,8 @@ async function handleResolve(req, res, url) {
 
     video = video.map((f) => ({ ...f, height: inferHeight(f) }));
 
-    // إذا لم نعرف أي ارتفاع، نعتبره جودة واحدة عامة بدل إسقاطه
     const unknownVideo = video.filter((f) => !f.height);
-    const knownVideo = video.filter((f) => f.height);
+    const knownVideo   = video.filter((f) =>  f.height);
 
     const buckets = new Map();
     for (const f of knownVideo) {
@@ -753,8 +701,6 @@ async function handleResolve(req, res, url) {
     for (const [height, group] of [...buckets.entries()].sort((a, b) => a[0] - b[0])) {
       const withAudio = group.find((f) => f.acodec && f.acodec !== "none");
       const best = withAudio || group.find((f) => f.ext === "mp4") || group[group.length - 1];
-
-      // بدون FFmpeg لا يمكن دمج الفيديو مع الصوت المنفصل
       if (!withAudio && !ffmpegOk) continue;
 
       formats.push({
@@ -769,17 +715,12 @@ async function handleResolve(req, res, url) {
       });
     }
 
-    /* جودة عامة واحدة عندما لا تُصرّح المنصة بأي ارتفاع:
-       نجمع أفضل صيغة فيديو متاحة ونعرضها كـ"أفضل جودة". */
     if (!formats.length && unknownVideo.length) {
       const best = unknownVideo
         .slice()
         .sort((a, b) => (b.filesize || b.filesize_approx || 0) - (a.filesize || a.filesize_approx || 0))[0];
       formats.push({
-        id: "vbest",
-        label: "أفضل جودة",
-        ext: best.ext || "mp4",
-        height: null,
+        id: "vbest", label: "أفضل جودة", ext: best.ext || "mp4", height: null,
         filesize: best.filesize || best.filesize_approx || estimateBytes(best, info.duration),
         audio: false,
         needsMerge: !(best.acodec && best.acodec !== "none"),
@@ -787,20 +728,14 @@ async function handleResolve(req, res, url) {
       });
     }
 
-    // صيغ الصوت (تحتاج FFmpeg للتحويل إلى MP3)
     if (ffmpegOk) {
-      // تقدير حجم الصوت من أعلى bitrate متاح (افتراضي 192kbps)
       const audioOnly = (info.formats || [])
         .filter((f) => f.acodec && f.acodec !== "none" && (!f.vcodec || f.vcodec === "none"))
         .sort((a, b) => (b.abr || b.tbr || 0) - (a.abr || a.tbr || 0));
-
       const audioFormat = audioOnly[0] || { tbr: 192 };
 
       formats.push({
-        id: "mp3",
-        label: "MP3",
-        ext: "mp3",
-        audio: true,
+        id: "mp3", label: "MP3", ext: "mp3", audio: true,
         needsMerge: !ffmpegOk,
         filesize: estimateBytes(audioFormat, info.duration) || 0,
         url: `/api/download?url=${encodeURIComponent(target)}&format=mp3`,
@@ -822,12 +757,12 @@ async function handleResolve(req, res, url) {
       formats,
     });
   } catch (e) {
-    return json(res, 502, { ok: false, error: e.message || "تعذّر تحليل الرابط" });
+    const msg = e.message === "__BOT_CHECK__" ? BOT_USER_MESSAGE : (e.message || "تعذّر تحليل الرابط");
+    return json(res, 502, { ok: false, error: msg });
   }
 }
 
-/* ─── /api/download ───
-   يُنزّل الملف على الخادم (مع دمج الصوت عبر FFmpeg عند الحاجة) ثم يبثّه للمتصفح. */
+/* ─── /api/download ─── */
 async function handleDownload(req, res, url) {
   const target = url.searchParams.get("url");
   const format = url.searchParams.get("format") || "v720";
@@ -839,28 +774,19 @@ async function handleDownload(req, res, url) {
     return res.end("yt-dlp غير مثبّت على الخادم — ثبّته ثم أعد التشغيل.");
   }
 
-  const parsed = parseFormat(format);
-  const isAudio = parsed.isAudio;
-  const height = parsed.height;
-
+  const { isAudio, height } = parseFormat(format);
   const selector = buildSelector({ isAudio, height });
 
   await mkdir(WORK_DIR, { recursive: true });
   const base = path.join(WORK_DIR, `savevid-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   const args = ["-f", selector, "--no-playlist", "--no-warnings", "--no-part", "-o", `${base}.%(ext)s`];
-  if (isAudio) {
-    args.push("-x", "--audio-format", "mp3", "--audio-quality", "0");
-  } else {
-    args.push("--merge-output-format", "mp4");
-  }
+  if (isAudio) args.push("-x", "--audio-format", "mp3", "--audio-quality", "0");
+  else args.push("--merge-output-format", "mp4");
   args.push(target);
-
-  args.unshift(...engineArgs());
+  args.unshift(...engineArgs(), ...potArgs());
 
   const child = spawn(ytdlpBin.cmd, [...ytdlpBin.pre, ...args], {
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "pipe"],
-    env: childEnv(),
+    windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: childEnv(),
   });
 
   let stderr = "";
@@ -877,32 +803,25 @@ async function handleDownload(req, res, url) {
     try {
       if (code !== 0) {
         const last = stderr.trim().split("\n").filter(Boolean).pop() || "";
-        throw new Error(last || `فشل التحميل (${code})`);
+        const msg  = isBotError(stderr) ? BOT_USER_MESSAGE : (last || `فشل التحميل (${code})`);
+        throw new Error(msg);
       }
 
-      const dir = path.dirname(base);
-      const name = path.basename(base);
+      const dir   = path.dirname(base);
+      const name  = path.basename(base);
       const files = (await readdir(dir)).filter((f) => f.startsWith(name));
       if (!files.length) throw new Error("لم يُنتج المحرّك أي ملف");
 
-      // اختيار الملف النهائي (الأكبر حجماً بعد الدمج)
-      let chosen = null;
-      let chosenSize = -1;
+      let chosen = null, chosenSize = -1;
       for (const f of files) {
         const s = await stat(path.join(dir, f));
         if (s.size > chosenSize) { chosen = path.join(dir, f); chosenSize = s.size; }
       }
 
-      // نوع الملف الحقيقي (قد يخرج mkv/webm إذا تعذّر الدمج في mp4)
-      const ext = (path.extname(chosen).slice(1) || (isAudio ? "mp3" : "mp4")).toLowerCase();
+      const ext  = (path.extname(chosen).slice(1) || (isAudio ? "mp3" : "mp4")).toLowerCase();
       const mime = {
-        mp4: "video/mp4",
-        m4v: "video/mp4",
-        webm: "video/webm",
-        mkv: "video/x-matroska",
-        mp3: "audio/mpeg",
-        m4a: "audio/mp4",
-        opus: "audio/ogg",
+        mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm",
+        mkv: "video/x-matroska", mp3: "audio/mpeg", m4a: "audio/mp4", opus: "audio/ogg",
       }[ext] || "application/octet-stream";
 
       res.writeHead(200, {
@@ -933,7 +852,6 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || HOST + ":" + PORT}`);
   const { pathname } = url;
 
-  // يسمح بالطلب حتى عند فتح index.html محلياً (file://)
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
 
@@ -943,7 +861,6 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
-    // التحويلات الدائمة قبل أي مسار آخر (عدا واجهات API)
     if (!pathname.startsWith("/api/") && canonicalRedirect(req, res, url)) return;
 
     if (pathname === "/api/health") {
@@ -957,13 +874,15 @@ const server = http.createServer(async (req, res) => {
         temp: WORK_DIR,
         tempWritable: WORK_DIR_OK,
         cookies: existsSync(COOKIES_FILE),
+        cookieSource,
+        pot: Boolean(BGUTIL_BASE_URL),
+        proxy: Boolean(YTDLP_PROXY),
         error: ytdlpError,
       });
     }
     if (pathname === "/api/resolve") return await handleResolve(req, res, url);
     if (pathname === "/api/download") return handleDownload(req, res, url);
 
-    /* مهام التحميل مع تقدّم */
     if (pathname === "/api/job" && req.method === "POST") {
       await detectYtdlp();
       if (!ffmpegOk) await detectFfmpeg();
@@ -995,11 +914,10 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/file") {
       const job = jobs.get(url.searchParams.get("id"));
-      if (!job || job.status !== "ready" || !job.file) {
+      if (!job || job.status !== "ready" || !job.file)
         return json(res, 404, { ok: false, error: "الملف غير جاهز" });
-      }
 
-      const ext = (path.extname(job.file).slice(1) || "mp4").toLowerCase();
+      const ext  = (path.extname(job.file).slice(1) || "mp4").toLowerCase();
       const mime = {
         mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mkv: "video/x-matroska",
         mp3: "audio/mpeg", m4a: "audio/mp4", opus: "audio/ogg",
@@ -1014,10 +932,7 @@ const server = http.createServer(async (req, res) => {
 
       const stream = createReadStream(job.file);
       stream.pipe(res);
-      stream.on("close", () => {
-        unlink(job.file).catch(() => {});
-        jobs.delete(job.id);
-      });
+      stream.on("close", () => { unlink(job.file).catch(() => {}); jobs.delete(job.id); });
       return;
     }
 
@@ -1032,7 +947,10 @@ server.listen(PORT, HOST, async () => {
   console.log(`\n  SaveVid يعمل الآن على المنفذ ${PORT} (HOST=${HOST})\n  محلياً: http://127.0.0.1:${PORT}\n`);
   try {
     const bin = await detectYtdlp();
-    const ff = await detectFfmpeg();
+    const ff  = await detectFfmpeg();
+    console.log(`  ℹ  PO Token (bgutil): ${BGUTIL_BASE_URL || "غير مفعّل"}`);
+    console.log(`  ℹ  Proxy:             ${YTDLP_PROXY ? "مفعّل" : "غير مفعّل"}`);
+    console.log(`  ℹ  Cookies:           ${cookieSource}`);
     if (!bin) {
       console.log("  ⚠  لم يتم العثور على yt-dlp — سيعمل الموقع في «وضع المعاينة».");
       console.log("     للتثبيت:  winget install yt-dlp   أو   py -m pip install -U yt-dlp\n");
