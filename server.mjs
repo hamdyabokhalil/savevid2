@@ -292,15 +292,106 @@ const CANDIDATES = [
   { cmd: "python3",   pre: ["-m", "yt_dlp"] },
 ];
 
-function runYtdlp(args, { timeout = 90000, bin = null } = {}) {
+function runYtdlpOnce(args, { timeout = 90000, bin = null, mode = "balanced" } = {}) {
   const target = bin || ytdlpBin || { cmd: "yt-dlp", pre: [] };
+
   return new Promise((resolve, reject) => {
+    const extraArgs = shouldUseYoutubeFallback(args) ? youtubeModeArgs(mode) : [];
+
     const child = spawn(
       target.cmd,
-      [...target.pre, ...engineArgs(), ...potArgs(), ...args],
+      [...target.pre, ...engineArgs(), ...extraArgs, ...args],
       { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: childEnv() }
     );
 
+    let out = "";
+    let err = "";
+
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error("انتهت مهلة التحليل"));
+    }, timeout);
+
+    child.stdout.on("data", (d) => (out += d.toString()));
+    child.stderr.on("data", (d) => (err += d.toString()));
+
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+
+    child.on("close", (code) => {
+      clearTimeout(timer);
+
+      if (code === 0) {
+        resolve(out);
+        return;
+      }
+
+      const fullError = `${err}\n${out}`.trim();
+      const lastLine = err.trim().split("\n").pop() || `yt-dlp خرج بالرمز ${code}`;
+
+      if (isBotError(fullError)) {
+        reject(new Error("__BOT_CHECK__"));
+        return;
+      }
+
+      reject(new Error(lastLine));
+    });
+  });
+}
+
+async function runYtdlp(args, { timeout = 90000, bin = null } = {}) {
+  if (!shouldUseYoutubeFallback(args)) {
+    return runYtdlpOnce(args, { timeout, bin, mode: "balanced" });
+  }
+
+  const modes = [
+    "basic",
+    "mweb",
+    "pot",
+    "proxy",
+    "balanced",
+  ];
+
+  let lastError = null;
+
+  for (const mode of modes) {
+    if (mode === "pot" && !BGUTIL_BASE_URL) continue;
+    if (mode === "proxy" && !YTDLP_PROXY) continue;
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const result = await runYtdlpOnce(args, { timeout, bin, mode });
+        console.log(`✔ YouTube resolved via mode=${mode} attempt=${attempt}`);
+        return result;
+      } catch (error) {
+        lastError = error;
+        const kind = classifyYtdlpError(error.message);
+
+        console.warn(
+          `⚠ YouTube yt-dlp failed mode=${mode} attempt=${attempt} kind=${kind}: ${String(error.message).slice(0, 220)}`
+        );
+
+        if (kind === "permanent") {
+          throw error;
+        }
+
+        if (kind === "blocked") {
+          break;
+        }
+
+        await new Promise((r) => setTimeout(r, 1200 * attempt));
+      }
+    }
+  }
+
+  if (lastError && classifyYtdlpError(lastError.message) === "blocked") {
+    throw new Error("__BOT_CHECK__");
+  }
+
+  throw lastError || new Error("تعذّر تحليل الرابط");
+}
     let out = "";
     let err = "";
     const timer = setTimeout(() => {
