@@ -846,7 +846,63 @@ async function handleDownload(req, res, url) {
     }
   });
 }
+/* ─── /api/thumb : جلب صورة الفيديو عبر الخادم ───
+   المنصات تمنع عرض صورها داخل مواقع أخرى، فنجلبها نحن ونمرّرها للمتصفح.
+   القائمة تمنع استخدام المسار لجلب أي رابط عشوائي (حماية الخادم). */
+const THUMB_HOSTS = [
+  "ytimg.com", "ggpht.com", "googleusercontent.com",
+  "cdninstagram.com", "fbcdn.net",
+  "tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com", "ibyteimg.com", "byteimg.com",
+  "twimg.com", "pinimg.com",
+  "redd.it", "redditmedia.com", "redditstatic.com",
+  "vimeocdn.com", "dmcdn.net", "licdn.com", "sc-cdn.net", "snapchat.com",
+];
+const MAX_THUMB_BYTES = 5 * 1024 * 1024;
 
+function isThumbHostAllowed(hostname) {
+  const host = String(hostname || "").toLowerCase();
+  return THUMB_HOSTS.some((h) => host === h || host.endsWith("." + h));
+}
+
+async function handleThumb(req, res, url) {
+  let target;
+  try { target = new URL(url.searchParams.get("u") || ""); }
+  catch { return json(res, 400, { ok: false, error: "رابط صورة غير صالح" }); }
+
+  if (!/^https?:$/.test(target.protocol) || !isThumbHostAllowed(target.hostname)) {
+    return json(res, 403, { ok: false, error: "مصدر صورة غير مسموح" });
+  }
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10000);
+  try {
+    const r = await fetch(target, {
+      signal: ctrl.signal,
+      redirect: "follow",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+        "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
+      },
+    });
+    const type = r.headers.get("content-type") || "";
+    if (!r.ok || !type.startsWith("image/") || !isThumbHostAllowed(new URL(r.url).hostname)) {
+      throw new Error("bad image");
+    }
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length > MAX_THUMB_BYTES) throw new Error("too large");
+
+    res.writeHead(200, {
+      "Content-Type": type,
+      "Content-Length": buf.length,
+      "Cache-Control": "public, max-age=86400",
+    });
+    res.end(buf);
+  } catch {
+    if (!res.headersSent) { res.writeHead(404); res.end(); }
+  } finally {
+    clearTimeout(timer);
+  }
+}
 /* ─── الخادم ─── */
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || HOST + ":" + PORT}`);
@@ -880,6 +936,7 @@ const server = http.createServer(async (req, res) => {
         error: ytdlpError,
       });
     }
+         if (pathname === "/api/thumb") return await handleThumb(req, res, url);
     if (pathname === "/api/resolve") return await handleResolve(req, res, url);
     if (pathname === "/api/download") return handleDownload(req, res, url);
 
