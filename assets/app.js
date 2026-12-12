@@ -404,9 +404,17 @@
     } catch {
       toast(T("toastClipboardFail"), "error", 4200);
       el.url.focus();
+       el.form.requestSubmit();
     }
   });
-
+// عند لصق رابط مباشرةً داخل حقل الرابط، ابدأ التحليل تلقائياً
+el.url?.addEventListener("paste", () => {
+  setTimeout(() => {
+    if (isValidUrl(el.url.value.trim())) {
+      el.form.requestSubmit();
+    }
+  }, 0);
+});
   /* الروابط التجريبية */
   $$("[data-sample]").forEach((b) => {
     b.addEventListener("click", () => {
