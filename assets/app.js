@@ -44,15 +44,7 @@
 
   /* ── الحالة ── */
   /* عنوان الخادم: عند فتح الصفحة كملف نستخدم الخادم المحلي مباشرة */
-  const REMOTE = (window.SV_CONFIG && window.SV_CONFIG.apiBase || "").trim().replace(/\/$/, "");
-  let API_BASE = REMOTE || (window.SV_API_BASE || "") || (location.protocol === "file:" ? "http://127.0.0.1:4180" : "");
-
-  /* يؤكّد boot.js الاتصال بالخادم المحلي بعد فحصه، فنعيد الفحص فوراً */
-  window.addEventListener("sv:connected", (ev) => {
-    const base = ev && ev.detail && ev.detail.base;
-    if (!REMOTE && base) API_BASE = String(base).replace(/\/$/, "");
-    probeEngine();
-  });
+  const API_BASE = location.protocol === "file:" ? "http://127.0.0.1:4180" : "";
 
   const state = {
     live: false,
@@ -295,12 +287,9 @@
     translateTree(state.lang);
     renderModeBanner();
 
-    // العنوان والوصف يبقى كما كتبه البناء لكل صفحة (لا نُعيد كتابته هنا)
-    if (!document.title || document.title === "SaveVid") {
-      const meta = SV.meta[state.lang];
-      document.title = meta.title;
-      $('meta[name="description"]')?.setAttribute("content", meta.description);
-    }
+    const meta = SV.meta[state.lang];
+    document.title = meta.title;
+    $('meta[name="description"]')?.setAttribute("content", meta.description);
 
     const aria = ARIA[state.lang];
     themeBtn?.setAttribute("aria-label", aria.theme);
@@ -308,7 +297,9 @@
     el.paste?.setAttribute("aria-label", aria.paste);
     el.url?.setAttribute("aria-label", aria.input);
     $(".lang-switch")?.setAttribute("aria-label", `${aria.langGroup} / Language`);
-
+    el.url.placeholder = isAr
+      ? "https://www.instagram.com/reel/…"
+      : "https://www.instagram.com/reel/…";
 
     // السنة داخل حقوق النشر (تُعاد كتابتها بعد استبدال الكتلة)
     const yearEl = $("#year");
@@ -325,8 +316,8 @@
     }
 
     // تحديث تلميح الحقل
-    el.url?.dispatchEvent(new Event("input"));
-    if (el.btn && !el.btn.classList.contains("is-loading")) el.btnLabel.textContent = T("download");
+    el.url.dispatchEvent(new Event("input"));
+    if (!el.btn.classList.contains("is-loading")) el.btnLabel.textContent = T("download");
 
     if (persist) {
       try { localStorage.setItem("sv-lang", state.lang); } catch { /* ignore */ }
@@ -375,7 +366,7 @@
 
   /* ══════════════ تفاعل الإدخال ══════════════ */
 
-  el.url?.addEventListener("input", () => {
+  el.url.addEventListener("input", () => {
     const value = el.url.value.trim();
     el.wrap.classList.remove("invalid");
     hideMsg();
@@ -387,38 +378,26 @@
     setHint(platform ? T("hintDetected", platName(platform)) : T("hintValid"));
   });
 
-  el.url?.addEventListener("keydown", (e) => {
+  el.url.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); el.form.requestSubmit(); }
   });
 
   /* لصق من الحافظة */
-  el.paste?.addEventListener('click', async () => {
-  try {
-    const text = await navigator.clipboard.readText();
-    const url = text.trim();
-
-    el.url.value = url;
-    el.url.focus();
-
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      el.form?.requestSubmit();
+  el.paste?.addEventListener("click", async () => {
+    try {
+      if (!navigator.clipboard?.readText) throw new Error("unsupported");
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) { toast(T("toastClipboardEmpty"), "error"); return; }
+      el.url.value = text;
+      el.url.dispatchEvent(new Event("input"));
+      el.url.focus();
+      toast(T("toastPasted"), "success", 2200);
+    } catch {
+      toast(T("toastClipboardFail"), "error", 4200);
+      el.url.focus();
     }
-  } catch (error) {
-    console.error('Could not read clipboard:', error);
-    el.url.focus();
-  }
-});
-// يبدأ تحليل الرابط تلقائياً بعد اللصق داخل الحقل
-el.url?.addEventListener('paste', () => {
-  setTimeout(() => {
-    const url = el.url.value.trim();
+  });
 
-    // نتأكد أن ما تم لصقه رابط
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      el.form?.requestSubmit();
-    }
-  }, 100);
-});
   /* الروابط التجريبية */
   $$("[data-sample]").forEach((b) => {
     b.addEventListener("click", () => {
@@ -559,7 +538,7 @@ el.url?.addEventListener('paste', () => {
     }
   }
 
-  el.form?.addEventListener("submit", async (e) => {
+  el.form.addEventListener("submit", async (e) => {
     e.preventDefault();
     hideMsg();
 
@@ -630,14 +609,20 @@ el.url?.addEventListener('paste', () => {
 
     const thumb = $("#thumb");
     thumb.querySelector("img")?.remove();
+    thumb.querySelector(".thumb-grad")?.style.removeProperty("visibility");
     if (data.thumbnail) {
       const img = document.createElement("img");
       img.src = data.thumbnail;
       img.alt = "";
       img.loading = "lazy";
-      img.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;";
-      img.addEventListener("error", () => img.remove());
-      thumb.prepend(img);
+      img.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;";
+      img.addEventListener("error", () => {
+        img.remove();
+        thumb.querySelector(".thumb-grad")?.style.removeProperty("visibility");
+      });
+      /* نُبقي الصورة فوق طبقة التدرج (والشارات فوقها) بدل إدخالها تحتها */
+      thumb.insertBefore(img, thumb.querySelector(".thumb-grad")?.nextSibling || null);
+      thumb.querySelector(".thumb-grad")?.style.setProperty("visibility", "hidden");
     }
 
     const total = estimateSize(data, "720");
@@ -695,8 +680,7 @@ el.url?.addEventListener('paste', () => {
 
       el.grid.appendChild(
         qualityTile({
-          /* معرّف نظيف يفهمه الخادم: v720 للفيديو، mp3 للصوت */
-          id: type === "audio" ? "mp3" : `v${item.id}`,
+          id: `${type}-${item.id}`,
           label: item.label,
           sub: subText,
           audio: type === "audio",
@@ -866,8 +850,7 @@ el.url?.addEventListener('paste', () => {
     applyTheme(params.get("theme"));
   }
 
-  // نتبع لغة الصفحة نفسها (صفحات /en/ إنجليزية)
-  let initialLang = document.documentElement.lang === "en" ? "en" : "ar";
+  let initialLang = "ar";
   try {
     const stored = localStorage.getItem("sv-lang");
     if (stored === "en" || stored === "ar") initialLang = stored;
@@ -877,28 +860,6 @@ el.url?.addEventListener('paste', () => {
 
   setLanguage(initialLang, { persist: false });
   probeEngine();
-
-  /* الصفحة الرئيسية تقرأ ?url= وتضعه في الصندوق وتبدأ التحليل */
-
-
-  const incoming = params.get("url");
-
-
-  if (incoming && el.url && el.form) {
-
-
-    el.url.value = incoming;
-
-
-    el.url.dispatchEvent(new Event("input"));
-
-
-    window.setTimeout(() => { if (isValidUrl(incoming)) el.form.requestSubmit(); }, 380);
-
-
-  }
-
-
 
   /* معاينة سريعة: ?demo=1 */
   if (params.has("demo")) {
