@@ -629,16 +629,22 @@ el.url?.addEventListener('paste', () => {
     el.resultSrc.classList.toggle("demo", !data.live);
 
     const thumb = $("#thumb");
-    thumb.querySelector("img")?.remove();
-    if (data.thumbnail) {
-      const img = document.createElement("img");
-      img.src = data.thumbnail;
-      img.alt = "";
-      img.loading = "lazy";
-      img.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;";
-      img.addEventListener("error", () => img.remove());
-      thumb.prepend(img);
-    }
+thumb.querySelector("img")?.remove();
+thumb.querySelector(".thumb-grad")?.style.removeProperty("visibility");
+if (data.thumbnail) {
+  const img = document.createElement("img");
+  img.src = data.thumbnail;
+  img.alt = "";
+  img.loading = "lazy";
+  img.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;";
+  img.addEventListener("error", () => {
+    img.remove();
+    thumb.querySelector(".thumb-grad")?.style.removeProperty("visibility");
+  });
+  /* نُبقي الصورة فوق طبقة التدرج (والشارات فوقها) بدل إدخالها تحتها */
+  thumb.insertBefore(img, thumb.querySelector(".thumb-grad")?.nextSibling || null);
+  thumb.querySelector(".thumb-grad")?.style.setProperty("visibility", "hidden");
+}
 
     const total = estimateSize(data, "720");
     el.sStat.textContent = total ? fmtSize(total) : "—";
