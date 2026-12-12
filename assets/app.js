@@ -392,21 +392,22 @@
   });
 
   /* لصق من الحافظة */
-  el.paste?.addEventListener("click", async () => {
-    try {
-      if (!navigator.clipboard?.readText) throw new Error("unsupported");
-      const text = (await navigator.clipboard.readText()).trim();
-      if (!text) { toast(T("toastClipboardEmpty"), "error"); return; }
-      el.url.value = text;
-      el.url.dispatchEvent(new Event("input"));
-      el.url.focus();
-      toast(T("toastPasted"), "success", 2200);
-    } catch {
-      toast(T("toastClipboardFail"), "error", 4200);
-      el.url.focus();
-       el.form.requestSubmit();
+  el.paste?.addEventListener('click', async () => {
+  try {
+    const text = await navigator.clipboard.readText();
+    const url = text.trim();
+
+    el.url.value = url;
+    el.url.focus();
+
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      el.form?.requestSubmit();
     }
-  });
+  } catch (error) {
+    console.error('Could not read clipboard:', error);
+    el.url.focus();
+  }
+});
 // يبدأ تحليل الرابط تلقائياً بعد اللصق داخل الحقل
 el.url?.addEventListener('paste', () => {
   setTimeout(() => {
