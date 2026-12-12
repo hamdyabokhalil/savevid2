@@ -407,13 +407,16 @@
        el.form.requestSubmit();
     }
   });
-// عند لصق رابط مباشرةً داخل حقل الرابط، ابدأ التحليل تلقائياً
-el.url?.addEventListener("paste", () => {
+// يبدأ تحليل الرابط تلقائياً بعد اللصق داخل الحقل
+el.url?.addEventListener('paste', () => {
   setTimeout(() => {
-    if (isValidUrl(el.url.value.trim())) {
-      el.form.requestSubmit();
+    const url = el.url.value.trim();
+
+    // نتأكد أن ما تم لصقه رابط
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      el.form?.requestSubmit();
     }
-  }, 0);
+  }, 100);
 });
   /* الروابط التجريبية */
   $$("[data-sample]").forEach((b) => {
